@@ -1,12 +1,11 @@
 import os
 import streamlit as st
-from pypdf import PdfReader
 from google import genai
 from google.genai import types
 
 st.set_page_config(page_title="My Maths Study Bot", page_icon="📐", layout="centered")
 st.title("📐 My Personal Maths Study Bot")
-st.write("Exam ki tayyari aur practice ke liye apni saved Maths PDFs ya photo se sawal solve karein!")
+st.write("Aapki PDF ke asli pages (equations + scanned images) dekh kar exact jawab!")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PDF_DIR = os.path.join(BASE_DIR, "pdfs")
@@ -32,11 +31,6 @@ with st.sidebar:
         ["Auto (Sawal ki zaban)", "Roman Urdu", "Urdu", "English"],
     )
 
-    allow_general = st.checkbox(
-        "PDF mein na mile to khud solve karke samjhao",
-        value=True,
-    )
-
     st.divider()
     st.subheader("Nayi PDF Upload Karein")
     new_pdfs = st.file_uploader(
@@ -52,52 +46,32 @@ with st.sidebar:
                 save_path = os.path.join(PDF_DIR, f.name)
                 with open(save_path, "wb") as out:
                     out.write(f.getvalue())
-            st.cache_data.clear()
+            st.session_state.pop("uploaded_pdf_refs", None)
             st.success(f"{len(new_pdfs)} PDF(s) save ho gayi!")
             st.rerun()
 
-@st.cache_data
-def load_all_pdfs(base_dir, pdf_dir):
-    found_paths = []
-    for folder in (pdf_dir, base_dir):
+def find_pdf_paths():
+    found = []
+    for folder in (PDF_DIR, BASE_DIR):
         if os.path.exists(folder):
             for fname in sorted(os.listdir(folder)):
                 if fname.lower().endswith(".pdf"):
                     fpath = os.path.join(folder, fname)
-                    if os.path.isfile(fpath) and fpath not in found_paths:
-                        found_paths.append(fpath)
+                    if os.path.isfile(fpath) and fpath not in found:
+                        found.append(fpath)
+    return found
 
-    chunks = []
-    summary = []
-    for fpath in found_paths:
-        fname = os.path.basename(fpath)
-        try:
-            reader = PdfReader(fpath)
-            char_count = 0
-            for i, page in enumerate(reader.pages):
-                text = page.extract_text() or ""
-                char_count += len(text.strip())
-                chunks.append(f"=== PDF: {fname} | Page {i + 1} ===\n{text}")
-            summary.append((fname, len(reader.pages), char_count))
-        except Exception:
-            summary.append((fname, 0, -1))
-    return "\n\n".join(chunks), summary
+pdf_paths = find_pdf_paths()
 
-pdf_content, pdf_summary = load_all_pdfs(BASE_DIR, PDF_DIR)
-
-if not pdf_summary:
-    st.warning("Abhi koi PDF load nahi hui. Left sidebar se PDF upload karein.")
+if not pdf_paths:
+    st.warning("Abhi koi PDF nahi mili. Left sidebar se apni Maths PDF upload karein.")
 else:
-    with st.expander(f"📚 Saved Knowledge Base ({len(pdf_summary)} PDFs)", expanded=False):
-        for name, pages, chars in pdf_summary:
-            if chars == -1:
-                st.error(f"❌ **{name}**: Read error.")
-            elif chars == 0:
-                st.warning(f"⚠️ **{name}** ({pages} pages): Scanned PDF hai (text extract nahi hua).")
-            else:
-                st.write(f"✅ **{name}** — {pages} pages ({chars} characters read)")
+    with st.expander(f"📚 Saved Knowledge Base ({len(pdf_paths)} PDFs)", expanded=False):
+        for p in pdf_paths:
+            size_mb = os.path.getsize(p) / (1024 * 1024)
+            st.write(f"✅ **{os.path.basename(p)}** ({size_mb:.1f} MB)")
 
-st.subheader("1. Practice Question / Past Paper Photo Upload Karein (Optional)")
+st.subheader("1. Practice Question Photo Upload Karein (Optional)")
 uploaded_img = st.file_uploader(
     "Photo select karein (JPG, PNG, WEBP)",
     type=["png", "jpg", "jpeg", "webp"],
@@ -108,54 +82,63 @@ if uploaded_img:
 st.subheader("2. Ya Apna Maths Sawal Likhein (Optional)")
 question = st.text_area(
     "Sawal yahan likhein:",
-    placeholder="Maslan: Evaluate integral of tan(x)/(cos(x)+sec(x)) dx",
+    placeholder="Maslan: Photo mein diye gaye integrals ko PDF mein dhoond kar samjhao",
     height=90,
 )
 
-if st.button("Jawab Dhoondein", type="primary"):
+if st.button("PDF Mein Jawab Dhoondein", type="primary"):
     if not api_key:
-        st.warning("Pehle API key Secrets mein ya left sidebar mein paste karein.")
+        st.warning("Pehle API key Secrets mein ya sidebar mein paste karein.")
+    elif not pdf_paths:
+        st.warning("Pehle kam az kam 1 Maths PDF upload karein.")
     elif not uploaded_img and not question.strip():
-        st.warning("Kam az kam koi sawal likhein ya practice photo upload karein.")
+        st.warning("Kam az kam koi sawal likhein ya photo upload karein.")
     else:
-        with st.spinner("Photo aur PDFs analyze kar raha hoon..."):
+        with st.spinner("Poori PDF aur photo ko visually scan kar raha hoon (pehli baar 15-30 sec lagenge)..."):
             try:
                 client = genai.Client(api_key=api_key)
+
+                # PDFs ko Gemini Vision ke liye upload karke session mein cache karna
+                cache_key = tuple((p, os.path.getmtime(p)) for p in pdf_paths)
+                if st.session_state.get("pdf_cache_key") != cache_key:
+                    refs = []
+                    for p in pdf_paths:
+                        uploaded_ref = client.files.upload(file=p)
+                        refs.append((os.path.basename(p), uploaded_ref))
+                    st.session_state["pdf_cache_key"] = cache_key
+                    st.session_state["uploaded_pdf_refs"] = refs
+
+                pdf_refs = st.session_state["uploaded_pdf_refs"]
+
                 lang_rule = (
                     "Respond in the SAME language the user asked in (Urdu, Roman Urdu, or English)."
                     if lang_choice == "Auto (Sawal ki zaban)"
                     else f"Respond strictly in {lang_choice}."
                 )
 
-                if allow_general:
-                    fallback_rule = (
-                        "5. First search the provided PDF content. If found, clearly cite the exact **PDF name** and **Page number**. "
-                        "If NOT found in the PDF content, clearly write a note: 'Note: Ye sawal exact PDF text mein nahi mila, lekin neeche iska step-by-step Maths solution diya gaya hai:' and then solve EVERY question completely step by step."
-                    )
-                else:
-                    fallback_rule = (
-                        "5. Answer ONLY using the PDF content provided. Always cite exact **PDF name** and **Page number**. "
-                        "If NOT found in the PDF content, clearly say: 'Maazrat, is sawal ka jawab aapki saved PDFs mein nahi mila.'"
-                    )
+                contents = []
+                for fname, ref in pdf_refs:
+                    contents.append(f"=== ATTACHED PDF FILE: {fname} ===")
+                    contents.append(ref)
 
                 prompt_text = f"""
-You are an expert Maths tutor for exam preparation and practice.
+You are a precise Maths tutor. Answer the user's question(s) STRICTLY from the attached PDF file(s) above by visually reading EVERY page, including scanned pages, integrals, fractions, symbols, and handwritten solutions.
 
 Rules:
 1. {lang_rule}
-2. If an image is attached, carefully read ALL Maths questions visible in the image (even if slightly dim or angled) and write each question clearly first.
-3. Show clear, accurate step-by-step solutions with proper LaTeX equations ($...$ or $$...$$).
-4. Keep explanations easy to understand for a student revising for exams.
-{fallback_rule}
-
-PDF CONTENT:
-{pdf_content}
+2. If a practice photo is attached below, carefully read ALL Maths questions from the photo first and list each question clearly.
+3. For every question, visually search the attached PDF file(s) for the EXACT matching question, similar worked example, or solution.
+4. Always cite the exact **PDF name** and **Page number** (as visible in the PDF page order).
+5. Present the step-by-step solution cleanly using LaTeX equations ($...$ or $$...$$).
+6. If a specific question truly does NOT appear anywhere in the attached PDF pages, clearly state: "Maazrat, is sawal ka jawab aapki PDFs mein nahi mila." Do NOT invent answers from outside the PDFs.
 
 USER QUESTION:
-{question if question.strip() else "Please read all Maths questions from the attached practice photo and solve them step by step."}
+{question if question.strip() else "Please read all Maths questions from the attached practice photo and find their exact solutions inside the attached PDF file(s)."}
 """
-                contents = [prompt_text]
+                contents.append(prompt_text)
+
                 if uploaded_img:
+                    contents.append("=== ATTACHED PRACTICE PHOTO ===")
                     contents.append(
                         types.Part.from_bytes(
                             data=uploaded_img.getvalue(),
@@ -170,4 +153,5 @@ USER QUESTION:
                 st.markdown("### Jawab:")
                 st.markdown(response.text)
             except Exception as e:
+                st.session_state.pop("pdf_cache_key", None)
                 st.error(f"Error aaya: {e}")
