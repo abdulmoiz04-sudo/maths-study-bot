@@ -5,7 +5,7 @@ from google.genai import types
 
 st.set_page_config(page_title="My Maths Study Bot", page_icon="📐", layout="centered")
 st.title("📐 My Personal Maths Study Bot")
-st.write("Aapki PDF ke asli pages (equations + scanned images) dekh kar exact jawab!")
+st.write("Aapki PDF ke asli pages dekh kar **fast, step-by-step** jawab!")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PDF_DIR = os.path.join(BASE_DIR, "pdfs")
@@ -46,7 +46,7 @@ with st.sidebar:
                 save_path = os.path.join(PDF_DIR, f.name)
                 with open(save_path, "wb") as out:
                     out.write(f.getvalue())
-            st.session_state.pop("uploaded_pdf_refs", None)
+            st.cache_resource.clear()
             st.success(f"{len(new_pdfs)} PDF(s) save ho gayi!")
             st.rerun()
 
@@ -60,6 +60,15 @@ def find_pdf_paths():
                     if os.path.isfile(fpath) and fpath not in found:
                         found.append(fpath)
     return found
+
+@st.cache_resource(show_spinner=False)
+def get_uploaded_pdf_refs(api_key_str, paths_with_mtime):
+    client = genai.Client(api_key=api_key_str)
+    refs = []
+    for path, _ in paths_with_mtime:
+        ref = client.files.upload(file=path)
+        refs.append((os.path.basename(path), ref))
+    return refs
 
 pdf_paths = find_pdf_paths()
 
@@ -82,7 +91,7 @@ if uploaded_img:
 st.subheader("2. Ya Apna Maths Sawal Likhein (Optional)")
 question = st.text_area(
     "Sawal yahan likhein:",
-    placeholder="Maslan: Photo mein diye gaye integrals ko PDF mein dhoond kar samjhao",
+    placeholder="Maslan: Photo mein diye gaye integrals ko PDF mein dhoond kar step by step samjhao",
     height=90,
 )
 
@@ -94,64 +103,68 @@ if st.button("PDF Mein Jawab Dhoondein", type="primary"):
     elif not uploaded_img and not question.strip():
         st.warning("Kam az kam koi sawal likhein ya photo upload karein.")
     else:
-        with st.spinner("Poori PDF aur photo ko visually scan kar raha hoon (pehli baar 15-30 sec lagenge)..."):
-            try:
-                client = genai.Client(api_key=api_key)
+        try:
+            client = genai.Client(api_key=api_key)
+            paths_key = tuple((p, os.path.getmtime(p)) for p in pdf_paths)
 
-                # PDFs ko Gemini Vision ke liye upload karke session mein cache karna
-                cache_key = tuple((p, os.path.getmtime(p)) for p in pdf_paths)
-                if st.session_state.get("pdf_cache_key") != cache_key:
-                    refs = []
-                    for p in pdf_paths:
-                        uploaded_ref = client.files.upload(file=p)
-                        refs.append((os.path.basename(p), uploaded_ref))
-                    st.session_state["pdf_cache_key"] = cache_key
-                    st.session_state["uploaded_pdf_refs"] = refs
+            with st.spinner("PDF tayyar kar raha hoon..."):
+                pdf_refs = get_uploaded_pdf_refs(api_key, paths_key)
 
-                pdf_refs = st.session_state["uploaded_pdf_refs"]
+            lang_rule = (
+                "Respond in the SAME language the user asked in (Urdu, Roman Urdu, or English)."
+                if lang_choice == "Auto (Sawal ki zaban)"
+                else f"Respond strictly in {lang_choice}."
+            )
 
-                lang_rule = (
-                    "Respond in the SAME language the user asked in (Urdu, Roman Urdu, or English)."
-                    if lang_choice == "Auto (Sawal ki zaban)"
-                    else f"Respond strictly in {lang_choice}."
-                )
+            contents = []
+            for fname, ref in pdf_refs:
+                contents.append(f"=== ATTACHED PDF FILE: {fname} ===")
+                contents.append(ref)
 
-                contents = []
-                for fname, ref in pdf_refs:
-                    contents.append(f"=== ATTACHED PDF FILE: {fname} ===")
-                    contents.append(ref)
-
-                prompt_text = f"""
-You are a precise Maths tutor. Answer the user's question(s) STRICTLY from the attached PDF file(s) above by visually reading EVERY page, including scanned pages, integrals, fractions, symbols, and handwritten solutions.
+            prompt_text = f"""
+You are a precise Maths tutor. Answer the user's question(s) STRICTLY from the attached PDF file(s) above by visually reading every page, including scanned pages, integrals, fractions, symbols, and handwritten solutions.
 
 Rules:
 1. {lang_rule}
-2. If a practice photo is attached below, carefully read ALL Maths questions from the photo first and list each question clearly.
-3. For every question, visually search the attached PDF file(s) for the EXACT matching question, similar worked example, or solution.
-4. Always cite the exact **PDF name** and **Page number** (as visible in the PDF page order).
-5. Present the step-by-step solution cleanly using LaTeX equations ($...$ or $$...$$).
-6. If a specific question truly does NOT appear anywhere in the attached PDF pages, clearly state: "Maazrat, is sawal ka jawab aapki PDFs mein nahi mila." Do NOT invent answers from outside the PDFs.
+2. If a practice photo is attached below, carefully read ALL Maths questions from the photo first and list them clearly.
+3. For every question, visually find the EXACT matching question, formula, or worked solution inside the attached PDF file(s).
+4. Always cite the exact **PDF name** and **Page number**.
+5. STRICT FORMATTING: Do NOT write solutions as a single dense paragraph! Format EVERY solution cleanly like this:
+   - **Question:** ...
+   - **Source:** PDF name, Page X
+   - **Step 1:** (one clear action + equation on its own line using $$...$$)
+   - **Step 2:** (next clear action + equation on its own line using $$...$$)
+   - **Step 3:** ...
+   - **Final Answer:** $$...$$
+6. Keep explanations crisp, fast, and easy to read on a phone screen.
+7. If a question truly does NOT appear anywhere in the attached PDF pages, clearly say: "Maazrat, is sawal ka jawab aapki PDFs mein nahi mila." Do NOT invent answers from outside the PDFs.
 
 USER QUESTION:
-{question if question.strip() else "Please read all Maths questions from the attached practice photo and find their exact solutions inside the attached PDF file(s)."}
+{question if question.strip() else "Please read all Maths questions from the attached practice photo and present their solutions from the PDF strictly in the Step 1, Step 2, Final Answer format above."}
 """
-                contents.append(prompt_text)
+            contents.append(prompt_text)
 
-                if uploaded_img:
-                    contents.append("=== ATTACHED PRACTICE PHOTO ===")
-                    contents.append(
-                        types.Part.from_bytes(
-                            data=uploaded_img.getvalue(),
-                            mime_type=uploaded_img.type or "image/jpeg",
-                        )
+            if uploaded_img:
+                contents.append("=== ATTACHED PRACTICE PHOTO ===")
+                contents.append(
+                    types.Part.from_bytes(
+                        data=uploaded_img.getvalue(),
+                        mime_type=uploaded_img.type or "image/jpeg",
                     )
+                )
 
-                response = client.models.generate_content(
+            st.markdown("### Jawab:")
+
+            def stream_response():
+                for chunk in client.models.generate_content_stream(
                     model="gemini-3.5-flash-lite",
                     contents=contents,
-                )
-                st.markdown("### Jawab:")
-                st.markdown(response.text)
-            except Exception as e:
-                st.session_state.pop("pdf_cache_key", None)
-                st.error(f"Error aaya: {e}")
+                ):
+                    if chunk.text:
+                        yield chunk.text
+
+            st.write_stream(stream_response())
+
+        except Exception as e:
+            st.cache_resource.clear()
+            st.error(f"Error aaya: {e}")
