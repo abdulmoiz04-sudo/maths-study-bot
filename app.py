@@ -3,9 +3,9 @@ import streamlit as st
 from google import genai
 from google.genai import types
 
-st.set_page_config(page_title="My Maths Study Bot", page_icon="📐", layout="centered")
-st.title("📐 My Personal Maths Study Bot")
-st.write("Aapki PDF ke asli pages dekh kar **fast, step-by-step** jawab!")
+st.set_page_config(page_title="My All Subjects Study Bot", page_icon="📚", layout="centered")
+st.title("📚 My All Subjects Study Bot")
+st.write("Kisi bhi subject ki saved PDF ya practice photo se **fast, step-by-step** jawab!")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PDF_DIR = os.path.join(BASE_DIR, "pdfs")
@@ -16,39 +16,6 @@ try:
     saved_key = st.secrets.get("GEMINI_API_KEY", "")
 except Exception:
     saved_key = ""
-
-with st.sidebar:
-    st.header("Settings")
-    if saved_key:
-        api_key = saved_key
-        st.success("✅ API Key saved hai!")
-    else:
-        api_key = st.text_input("Gemini API Key:", type="password")
-        st.caption("Free key: aistudio.google.com/apikey")
-
-    lang_choice = st.selectbox(
-        "Jawab ki zaban:",
-        ["Auto (Sawal ki zaban)", "Roman Urdu", "Urdu", "English"],
-    )
-
-    st.divider()
-    st.subheader("Nayi PDF Upload Karein")
-    new_pdfs = st.file_uploader(
-        "PDF select karein",
-        type=["pdf"],
-        accept_multiple_files=True,
-    )
-    if st.button("PDFs Save Karein"):
-        if not new_pdfs:
-            st.warning("Pehle koi PDF select karein.")
-        else:
-            for f in new_pdfs:
-                save_path = os.path.join(PDF_DIR, f.name)
-                with open(save_path, "wb") as out:
-                    out.write(f.getvalue())
-            st.cache_resource.clear()
-            st.success(f"{len(new_pdfs)} PDF(s) save ho gayi!")
-            st.rerun()
 
 def find_pdf_paths():
     found = []
@@ -71,11 +38,53 @@ def get_uploaded_pdf_refs(api_key_str, paths_with_mtime):
     return refs
 
 pdf_paths = find_pdf_paths()
+pdf_names = [os.path.basename(p) for p in pdf_paths]
+
+with st.sidebar:
+    st.header("Settings")
+    if saved_key:
+        api_key = saved_key
+        st.success("✅ API Key saved hai!")
+    else:
+        api_key = st.text_input("Gemini API Key:", type="password")
+        st.caption("Free key: aistudio.google.com/apikey")
+
+    lang_choice = st.selectbox(
+        "Jawab ki zaban:",
+        ["Auto (Sawal ki zaban)", "Roman Urdu", "Urdu", "English"],
+    )
+
+    if pdf_names:
+        selected_pdf = st.selectbox(
+            "Kaun si PDF scan karni hai?",
+            ["All PDFs"] + pdf_names,
+        )
+    else:
+        selected_pdf = "All PDFs"
+
+    st.divider()
+    st.subheader("Nayi Subject PDF Upload Karein")
+    new_pdfs = st.file_uploader(
+        "PDF select karein",
+        type=["pdf"],
+        accept_multiple_files=True,
+    )
+    if st.button("PDFs Save Karein"):
+        if not new_pdfs:
+            st.warning("Pehle koi PDF select karein.")
+        else:
+            for f in new_pdfs:
+                save_path = os.path.join(PDF_DIR, f.name)
+                with open(save_path, "wb") as out:
+                    out.write(f.getvalue())
+            st.cache_resource.clear()
+            st.success(f"{len(new_pdfs)} PDF(s) save ho gayi!")
+            st.rerun()
 
 if not pdf_paths:
-    st.warning("Abhi koi PDF nahi mili. Left sidebar se apni Maths PDF upload karein.")
+    st.warning("Abhi koi PDF nahi mili. Left sidebar se apni PDF upload karein.")
 else:
-    with st.expander(f"📚 Saved Knowledge Base ({len(pdf_paths)} PDFs)", expanded=False):
+    with st.expander(f"📚 Saved PDFs ({len(pdf_paths)})", expanded=False):
         for p in pdf_paths:
             size_mb = os.path.getsize(p) / (1024 * 1024)
             st.write(f"✅ **{os.path.basename(p)}** ({size_mb:.1f} MB)")
@@ -88,10 +97,10 @@ uploaded_img = st.file_uploader(
 if uploaded_img:
     st.image(uploaded_img, caption="Uploaded Practice Photo", use_container_width=True)
 
-st.subheader("2. Ya Apna Maths Sawal Likhein (Optional)")
+st.subheader("2. Ya Apna Sawal Likhein (Optional)")
 question = st.text_area(
     "Sawal yahan likhein:",
-    placeholder="Maslan: Photo mein diye gaye integrals ko PDF mein dhoond kar step by step samjhao",
+    placeholder="Kisi bhi subject ka sawal likhein...",
     height=90,
 )
 
@@ -99,13 +108,18 @@ if st.button("PDF Mein Jawab Dhoondein", type="primary"):
     if not api_key:
         st.warning("Pehle API key Secrets mein ya sidebar mein paste karein.")
     elif not pdf_paths:
-        st.warning("Pehle kam az kam 1 Maths PDF upload karein.")
+        st.warning("Pehle kam az kam 1 PDF upload karein.")
     elif not uploaded_img and not question.strip():
         st.warning("Kam az kam koi sawal likhein ya photo upload karein.")
     else:
         try:
+            active_paths = (
+                pdf_paths
+                if selected_pdf == "All PDFs"
+                else [p for p in pdf_paths if os.path.basename(p) == selected_pdf]
+            )
             client = genai.Client(api_key=api_key)
-            paths_key = tuple((p, os.path.getmtime(p)) for p in pdf_paths)
+            paths_key = tuple((p, os.path.getmtime(p)) for p in active_paths)
 
             with st.spinner("PDF tayyar kar raha hoon..."):
                 pdf_refs = get_uploaded_pdf_refs(api_key, paths_key)
@@ -122,25 +136,25 @@ if st.button("PDF Mein Jawab Dhoondein", type="primary"):
                 contents.append(ref)
 
             prompt_text = f"""
-You are a precise Maths tutor. Answer the user's question(s) STRICTLY from the attached PDF file(s) above by visually reading every page, including scanned pages, integrals, fractions, symbols, and handwritten solutions.
+You are a precise multi-subject study tutor (Maths, Physics, Chemistry, Computer Science, Biology, English, etc.).
+Answer the user's question(s) STRICTLY from the attached PDF file(s) above by visually reading every page, including scanned pages, equations, diagrams, tables, and handwritten notes.
 
 Rules:
 1. {lang_rule}
-2. If a practice photo is attached below, carefully read ALL Maths questions from the photo first and list them clearly.
-3. For every question, visually find the EXACT matching question, formula, or worked solution inside the attached PDF file(s).
+2. If a practice photo is attached below, carefully read ALL questions visible in the photo first and list them clearly.
+3. For every question, visually find the exact matching question, concept, formula, or worked solution inside the attached PDF file(s).
 4. Always cite the exact **PDF name** and **Page number**.
-5. STRICT FORMATTING: Do NOT write solutions as a single dense paragraph! Format EVERY solution cleanly like this:
+5. STRICT FORMATTING: Do NOT write long dense paragraphs. Format EVERY answer cleanly:
    - **Question:** ...
    - **Source:** PDF name, Page X
-   - **Step 1:** (one clear action + equation on its own line using $$...$$)
-   - **Step 2:** (next clear action + equation on its own line using $$...$$)
-   - **Step 3:** ...
-   - **Final Answer:** $$...$$
+   - **Step 1:** (clear step; put math/science equations on their own line using $$...$$)
+   - **Step 2:** ...
+   - **Final Answer:** ...
 6. Keep explanations crisp, fast, and easy to read on a phone screen.
 7. If a question truly does NOT appear anywhere in the attached PDF pages, clearly say: "Maazrat, is sawal ka jawab aapki PDFs mein nahi mila." Do NOT invent answers from outside the PDFs.
 
 USER QUESTION:
-{question if question.strip() else "Please read all Maths questions from the attached practice photo and present their solutions from the PDF strictly in the Step 1, Step 2, Final Answer format above."}
+{question if question.strip() else "Please read all questions from the attached practice photo and present their answers from the PDF strictly in the Step 1, Step 2, Final Answer format above."}
 """
             contents.append(prompt_text)
 
