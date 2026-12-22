@@ -6,13 +6,12 @@ from google.genai import types
 
 st.set_page_config(page_title="My Maths Study Bot", page_icon="📐", layout="centered")
 st.title("📐 My Personal Maths Study Bot")
-st.write("Exam ki tayyari aur practice ke liye apni saved Maths PDFs se sawal poochein!")
+st.write("Exam ki tayyari aur practice ke liye apni saved Maths PDFs ya photo se sawal solve karein!")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PDF_DIR = os.path.join(BASE_DIR, "pdfs")
 os.makedirs(PDF_DIR, exist_ok=True)
 
-# API key ko Secrets se auto-load karna
 saved_key = ""
 try:
     saved_key = st.secrets.get("GEMINI_API_KEY", "")
@@ -31,6 +30,11 @@ with st.sidebar:
     lang_choice = st.selectbox(
         "Jawab ki zaban:",
         ["Auto (Sawal ki zaban)", "Roman Urdu", "Urdu", "English"],
+    )
+
+    allow_general = st.checkbox(
+        "PDF mein na mile to khud solve karke samjhao",
+        value=True,
     )
 
     st.divider()
@@ -55,7 +59,6 @@ with st.sidebar:
 @st.cache_data
 def load_all_pdfs(base_dir, pdf_dir):
     found_paths = []
-    # pdfs/ folder aur main folder dono mein PDFs dhoondega
     for folder in (pdf_dir, base_dir):
         if os.path.exists(folder):
             for fname in sorted(os.listdir(folder)):
@@ -83,20 +86,16 @@ def load_all_pdfs(base_dir, pdf_dir):
 pdf_content, pdf_summary = load_all_pdfs(BASE_DIR, PDF_DIR)
 
 if not pdf_summary:
-    st.warning("Abhi koi PDF load nahi hui. Left sidebar se apni Maths PDF upload karke 'PDFs Save Karein' dabayein.")
+    st.warning("Abhi koi PDF load nahi hui. Left sidebar se PDF upload karein.")
 else:
-    with st.expander(f"📚 Saved Knowledge Base ({len(pdf_summary)} PDFs)", expanded=True):
+    with st.expander(f"📚 Saved Knowledge Base ({len(pdf_summary)} PDFs)", expanded=False):
         for name, pages, chars in pdf_summary:
             if chars == -1:
-                st.error(f"❌ **{name}**: Read karne mein error aaya.")
+                st.error(f"❌ **{name}**: Read error.")
             elif chars == 0:
-                st.warning(f"⚠️ **{name}** ({pages} pages): Text nahi mila (shayad scanned image PDF hai).")
+                st.warning(f"⚠️ **{name}** ({pages} pages): Scanned PDF hai (text extract nahi hua).")
             else:
-                st.write(f"✅ **{name}** — {pages} pages")
-
-if st.button("🔄 PDFs Dubara Scan Karein"):
-    st.cache_data.clear()
-    st.rerun()
+                st.write(f"✅ **{name}** — {pages} pages ({chars} characters read)")
 
 st.subheader("1. Practice Question / Past Paper Photo Upload Karein (Optional)")
 uploaded_img = st.file_uploader(
@@ -109,19 +108,17 @@ if uploaded_img:
 st.subheader("2. Ya Apna Maths Sawal Likhein (Optional)")
 question = st.text_area(
     "Sawal yahan likhein:",
-    placeholder="Maslan: Quadratic formula se x^2 - 5x + 6 = 0 solve karke samjhao",
+    placeholder="Maslan: Evaluate integral of tan(x)/(cos(x)+sec(x)) dx",
     height=90,
 )
 
 if st.button("Jawab Dhoondein", type="primary"):
     if not api_key:
         st.warning("Pehle API key Secrets mein ya left sidebar mein paste karein.")
-    elif not pdf_summary:
-        st.warning("Pehle left sidebar se kam az kam 1 Maths PDF upload karke save karein.")
     elif not uploaded_img and not question.strip():
         st.warning("Kam az kam koi sawal likhein ya practice photo upload karein.")
     else:
-        with st.spinner("Saved PDFs mein jawab dhoond raha hoon..."):
+        with st.spinner("Photo aur PDFs analyze kar raha hoon..."):
             try:
                 client = genai.Client(api_key=api_key)
                 lang_rule = (
@@ -129,23 +126,33 @@ if st.button("Jawab Dhoondein", type="primary"):
                     if lang_choice == "Auto (Sawal ki zaban)"
                     else f"Respond strictly in {lang_choice}."
                 )
+
+                if allow_general:
+                    fallback_rule = (
+                        "5. First search the provided PDF content. If found, clearly cite the exact **PDF name** and **Page number**. "
+                        "If NOT found in the PDF content, clearly write a note: 'Note: Ye sawal exact PDF text mein nahi mila, lekin neeche iska step-by-step Maths solution diya gaya hai:' and then solve EVERY question completely step by step."
+                    )
+                else:
+                    fallback_rule = (
+                        "5. Answer ONLY using the PDF content provided. Always cite exact **PDF name** and **Page number**. "
+                        "If NOT found in the PDF content, clearly say: 'Maazrat, is sawal ka jawab aapki saved PDFs mein nahi mila.'"
+                    )
+
                 prompt_text = f"""
-You are a helpful Maths tutor for exam preparation and practice.
-Answer the user's question(s) ONLY using the PDF content provided below.
+You are an expert Maths tutor for exam preparation and practice.
 
 Rules:
 1. {lang_rule}
-2. If an image is attached, carefully read the Maths question(s) visible in the image and list each question you read.
-3. Search the provided PDF content for matching questions, formulas, or solutions.
-4. Always cite the exact **PDF name** and **Page number** where you found the information.
-5. Show clear step-by-step explanations with LaTeX equations ($...$ or $$...$$).
-6. If any answer or solution is NOT found in the provided PDFs, clearly say: "Maazrat, is sawal ka jawab aapki saved PDFs mein nahi mila." (translated to the response language if needed). Do NOT invent answers from outside the PDFs.
+2. If an image is attached, carefully read ALL Maths questions visible in the image (even if slightly dim or angled) and write each question clearly first.
+3. Show clear, accurate step-by-step solutions with proper LaTeX equations ($...$ or $$...$$).
+4. Keep explanations easy to understand for a student revising for exams.
+{fallback_rule}
 
 PDF CONTENT:
 {pdf_content}
 
 USER QUESTION:
-{question if question.strip() else "Please read the Maths question(s) from the attached practice image and explain the solution using ONLY the PDF content above."}
+{question if question.strip() else "Please read all Maths questions from the attached practice photo and solve them step by step."}
 """
                 contents = [prompt_text]
                 if uploaded_img:
