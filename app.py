@@ -12,10 +12,21 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PDF_DIR = os.path.join(BASE_DIR, "pdfs")
 os.makedirs(PDF_DIR, exist_ok=True)
 
+# API key ko Secrets se auto-load karna
+saved_key = ""
+try:
+    saved_key = st.secrets.get("GEMINI_API_KEY", "")
+except Exception:
+    saved_key = ""
+
 with st.sidebar:
     st.header("Settings")
-    api_key = st.text_input("Gemini API Key:", type="password")
-    st.caption("Free key: aistudio.google.com/apikey")
+    if saved_key:
+        api_key = saved_key
+        st.success("✅ API Key saved hai!")
+    else:
+        api_key = st.text_input("Gemini API Key:", type="password")
+        st.caption("Free key: aistudio.google.com/apikey")
 
     lang_choice = st.selectbox(
         "Jawab ki zaban:",
@@ -23,7 +34,7 @@ with st.sidebar:
     )
 
     st.divider()
-    st.subheader("Nayi PDF Permanently Save Karein")
+    st.subheader("Nayi PDF Upload Karein")
     new_pdfs = st.file_uploader(
         "PDF select karein",
         type=["pdf"],
@@ -38,18 +49,25 @@ with st.sidebar:
                 with open(save_path, "wb") as out:
                     out.write(f.getvalue())
             st.cache_data.clear()
-            st.success(f"{len(new_pdfs)} PDF(s) save ho gayi! Refresh ho raha hai...")
+            st.success(f"{len(new_pdfs)} PDF(s) save ho gayi!")
             st.rerun()
 
 @st.cache_data
-def load_all_pdfs(folder_path):
-    pdf_files = sorted(
-        f for f in os.listdir(folder_path) if f.lower().endswith(".pdf")
-    )
+def load_all_pdfs(base_dir, pdf_dir):
+    found_paths = []
+    # pdfs/ folder aur main folder dono mein PDFs dhoondega
+    for folder in (pdf_dir, base_dir):
+        if os.path.exists(folder):
+            for fname in sorted(os.listdir(folder)):
+                if fname.lower().endswith(".pdf"):
+                    fpath = os.path.join(folder, fname)
+                    if os.path.isfile(fpath) and fpath not in found_paths:
+                        found_paths.append(fpath)
+
     chunks = []
     summary = []
-    for fname in pdf_files:
-        fpath = os.path.join(folder_path, fname)
+    for fpath in found_paths:
+        fname = os.path.basename(fpath)
         try:
             reader = PdfReader(fpath)
             char_count = 0
@@ -58,26 +76,25 @@ def load_all_pdfs(folder_path):
                 char_count += len(text.strip())
                 chunks.append(f"=== PDF: {fname} | Page {i + 1} ===\n{text}")
             summary.append((fname, len(reader.pages), char_count))
-        except Exception as err:
+        except Exception:
             summary.append((fname, 0, -1))
     return "\n\n".join(chunks), summary
 
-pdf_content, pdf_summary = load_all_pdfs(PDF_DIR)
+pdf_content, pdf_summary = load_all_pdfs(BASE_DIR, PDF_DIR)
 
 if not pdf_summary:
-    st.warning("C:\\maths_bot\\pdfs folder khali hai! Sidebar se PDF save karein ya folder mein daalein.")
-    st.stop()
+    st.warning("Abhi koi PDF load nahi hui. Left sidebar se apni Maths PDF upload karke 'PDFs Save Karein' dabayein.")
+else:
+    with st.expander(f"📚 Saved Knowledge Base ({len(pdf_summary)} PDFs)", expanded=True):
+        for name, pages, chars in pdf_summary:
+            if chars == -1:
+                st.error(f"❌ **{name}**: Read karne mein error aaya.")
+            elif chars == 0:
+                st.warning(f"⚠️ **{name}** ({pages} pages): Text nahi mila (shayad scanned image PDF hai).")
+            else:
+                st.write(f"✅ **{name}** — {pages} pages")
 
-with st.expander(f"📚 Saved Knowledge Base ({len(pdf_summary)} PDFs)", expanded=True):
-    for name, pages, chars in pdf_summary:
-        if chars == -1:
-            st.error(f"❌ **{name}**: Read karne mein error aaya.")
-        elif chars == 0:
-            st.warning(f"⚠️ **{name}** ({pages} pages): Text nahi mila (shayad scanned image PDF hai).")
-        else:
-            st.write(f"✅ **{name}** — {pages} pages")
-
-if st.button("🔄 Folder Dubara Scan Karein"):
+if st.button("🔄 PDFs Dubara Scan Karein"):
     st.cache_data.clear()
     st.rerun()
 
@@ -98,7 +115,9 @@ question = st.text_area(
 
 if st.button("Jawab Dhoondein", type="primary"):
     if not api_key:
-        st.warning("Pehle left sidebar mein apni free Gemini API key paste karein.")
+        st.warning("Pehle API key Secrets mein ya left sidebar mein paste karein.")
+    elif not pdf_summary:
+        st.warning("Pehle left sidebar se kam az kam 1 Maths PDF upload karke save karein.")
     elif not uploaded_img and not question.strip():
         st.warning("Kam az kam koi sawal likhein ya practice photo upload karein.")
     else:
